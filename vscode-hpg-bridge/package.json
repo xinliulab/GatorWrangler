@@ -1,0 +1,82 @@
+{
+  "name": "hypergator-bridge",
+  "displayName": "HyperGator Bridge",
+  "description": "Expose a token-protected text command bridge from a remote VS Code workspace.",
+  "version": "0.2.3",
+  "publisher": "gatorwrangler",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:hypergatorBridge.showStatus",
+    "onCommand:hypergatorBridge.restart",
+    "onCommand:hypergatorBridge.rotateToken"
+  ],
+  "enabledApiProposals": [
+    "tunnels"
+  ],
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "hypergatorBridge.showStatus",
+        "title": "HyperGator Bridge: Show Status"
+      },
+      {
+        "command": "hypergatorBridge.restart",
+        "title": "HyperGator Bridge: Restart Server"
+      },
+      {
+        "command": "hypergatorBridge.rotateToken",
+        "title": "HyperGator Bridge: Rotate Token"
+      }
+    ],
+    "configuration": {
+      "title": "HyperGator Bridge",
+      "properties": {
+        "hypergatorBridge.host": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Host interface for the bridge server. Keep this at 127.0.0.1 unless you know why it must change."
+        },
+        "hypergatorBridge.port": {
+          "type": "number",
+          "default": 8765,
+          "description": "Remote port for the bridge server."
+        },
+        "hypergatorBridge.portSearchRange": {
+          "type": "number",
+          "default": 20,
+          "description": "If the requested port is busy, try this many additional ports."
+        },
+        "hypergatorBridge.defaultCwd": {
+          "type": "string",
+          "default": "",
+          "description": "Default working directory for commands. Empty means the first workspace folder, then the user's home directory."
+        },
+        "hypergatorBridge.commandTimeoutSeconds": {
+          "type": "number",
+          "default": 300,
+          "description": "Default command timeout in seconds."
+        },
+        "hypergatorBridge.maxOutputBytes": {
+          "type": "number",
+          "default": 1048576,
+          "description": "Maximum stdout/stderr bytes returned for one command."
+        },
+        "hypergatorBridge.autoForwardPort": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ask VS Code to forward the bridge port automatically when the extension starts."
+        }
+      }
+    }
+  }
+}

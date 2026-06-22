@@ -1,0 +1,8 @@
+.hypergator_auto/
+.venv/
+__pycache__/
+*.pyc
+hypergator_config.json
+.pytest_cache/
+.mypy_cache/
+*.log

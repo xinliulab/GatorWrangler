@@ -1,0 +1,17 @@
+{
+  "session_url": "https://ondemand.rc.ufl.edu/pun/sys/dashboard/batch_connect/sessions",
+  "browser": "msedge",
+  "tunnel_name": "your-vscode-tunnel-name",
+  "remote_folder": "~",
+  "bridge_url": "",
+  "bridge_port": 8765,
+  "cleanup_bridge_port": 8765,
+  "tunnel_start_wait": 30,
+  "step_wait": 5,
+  "device_code_timeout": 45,
+  "device_code_poll": 5,
+  "queue_refresh_seconds": 300,
+  "remote_keepalive_seconds": 120,
+  "bridge_wait_seconds": 45,
+  "verify_command": "hostname; whoami; pwd"
+}
