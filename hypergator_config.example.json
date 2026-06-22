@@ -13,5 +13,14 @@
   "queue_refresh_seconds": 300,
   "remote_keepalive_seconds": 120,
   "bridge_wait_seconds": 45,
-  "verify_command": "hostname; whoami; pwd"
+  "verify_command": "hostname; whoami; pwd",
+  "goal": "goal.example.md",
+  "run_codex": true,
+  "codex_path": "",
+  "codex_model": "gpt-5.5",
+  "codex_profile": "",
+  "codex_approval": "never",
+  "codex_sandbox": "workspace-write",
+  "codex_json": false,
+  "codex_extra_args": []
 }

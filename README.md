@@ -98,17 +98,87 @@ The orchestrator can also fall back to local `devtunnel connect` on `127.0.0.1:8
 
 ### One Command
 
+Create a local config from the sample first:
+
+```powershell
+Copy-Item hypergator_config.example.json hypergator_config.json
+```
+
+Put task-specific paths in `hypergator_config.json`, not in the wrapper scripts:
+
+```json
+{
+  "goal": "goal.example.md",
+  "run_codex": true,
+  "codex_path": "",
+  "codex_model": "gpt-5.5",
+  "codex_approval": "never",
+  "codex_sandbox": "workspace-write"
+}
+```
+
+`codex_path` may be left empty to use auto-detection. If Windows resolves
+Codex to a `WindowsApps` alias that fails with `Access is denied`, set
+`codex_path` to the real executable under `%LOCALAPPDATA%\OpenAI\Codex\bin\...`.
+
 Windows:
 
 ```powershell
 .\hpg_auto.ps1
+.\hpg_auto.bat
 ```
 
-With a Codex goal:
+For an unattended overnight run, prefer config values. You can still override
+them on the command line:
 
 ```powershell
-.\hpg_auto.ps1 --goal goal.example.md --run-codex
+.\hpg_auto.ps1 --codex-model gpt-5.5 --codex-approval never --codex-sandbox workspace-write
 ```
+
+Use a different goal file by editing `hypergator_config.json` or passing
+`--goal`:
+
+```powershell
+.\hpg_auto.ps1 --goal goals\my_hpg_task.md --codex-model gpt-5.5
+```
+
+### Goal Markdown And Codex Prompt
+
+You normally write only a private goal Markdown file, such as `goal.example.md`
+or `goals/my_hpg_task.md`. That file should describe the research task,
+paths, success criteria, runtime limits, and evidence you want preserved.
+
+When `hpg_auto.py` runs with `--run-codex`, it reads that goal file and wraps it
+with a built-in HyperGator instruction template. The template tells Codex how
+to use `hpg_bridge_client.py`, how to read remote stdout/stderr, and how to
+avoid screenshot-based terminal control. The combined prompt is written to:
+
+```text
+.hypergator_auto/codex-hpg-prompt.md
+```
+
+Then `hpg_auto.py` passes that generated prompt to `codex exec`.
+
+In short:
+
+```text
+your private goal Markdown
+  + hpg_auto.py HyperGator bridge template
+  = .hypergator_auto/codex-hpg-prompt.md
+  -> codex exec
+```
+
+Do not edit or publish `.hypergator_auto/codex-hpg-prompt.md`; it is generated
+for the current run and may contain private experiment details. Commit only
+safe examples such as `goal.example.md`.
+
+`--run-codex` writes the generated prompt plus Codex logs under
+`.hypergator_auto/`:
+
+- `codex-hpg-prompt.md`: the exact prompt handed to `codex exec`
+- `codex-exec-*.out.log`: Codex stdout, or JSONL events when `--codex-json` is set
+- `codex-exec-*.err.log`: Codex progress and errors
+- `codex-exec-*.last.md`: Codex final message
 
 macOS/Linux:
 
@@ -280,6 +350,35 @@ Windows：
 ```powershell
 .\hpg_auto.ps1 --goal goal.example.md --run-codex
 ```
+
+### Goal Markdown 和 Codex Prompt 的关系
+
+通常你只需要写一个自己的私有 goal Markdown 文件，例如 `goal.example.md`
+或 `goals/my_hpg_task.md`。这个文件描述研究任务、路径、成功标准、运行时间限制、
+以及需要保存哪些证据。
+
+当 `hpg_auto.py` 使用 `--run-codex` 运行时，它会读取这个 goal 文件，并把它放进
+一个内置的 HyperGator 模板里。这个模板会告诉 Codex 如何使用
+`hpg_bridge_client.py`，如何读取远程 stdout/stderr，以及不要依赖截图来读
+terminal。合成后的完整提示词会写到：
+
+```text
+.hypergator_auto/codex-hpg-prompt.md
+```
+
+然后 `hpg_auto.py` 会把这个生成的 Markdown 交给 `codex exec`。
+
+也就是：
+
+```text
+你的私有 goal Markdown
+  + hpg_auto.py 的 HyperGator bridge 模板
+  = .hypergator_auto/codex-hpg-prompt.md
+  -> codex exec
+```
+
+不要编辑或上传 `.hypergator_auto/codex-hpg-prompt.md`；它是每次运行自动生成的，
+里面可能包含你的真实实验目标。GitHub 上只应该保留 `goal.example.md` 这样的安全示例。
 
 macOS/Linux：
 
