@@ -17,6 +17,7 @@ separate:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import platform
@@ -25,6 +26,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -235,14 +237,32 @@ def find_tunnel_id(label: str) -> Optional[str]:
     devtunnel = find_devtunnel()
     if not devtunnel:
         return None
-    listing = subprocess.run(
+    listing_result = subprocess.run(
         [devtunnel, "list"],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         encoding="utf-8",
         errors="replace",
-    ).stdout
+    )
+    listing = listing_result.stdout
+    if listing_result.returncode != 0 and (
+        "Login required" in listing or "Login token expired" in listing
+    ):
+        log("devtunnel login is expired while listing tunnels. Trying a browser-based GitHub login refresh.")
+        if not refresh_devtunnel_login(devtunnel, dry_run=False):
+            log("devtunnel login refresh failed; cannot list tunnels.")
+            print(listing, end="")
+            return None
+        listing_result = subprocess.run(
+            [devtunnel, "list"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        listing = listing_result.stdout
     tunnel_id = parse_tunnel_id(listing, label)
     if not tunnel_id:
         log(listing)
@@ -271,6 +291,47 @@ def make_devtunnel_port_public(label: str, port: int, dry_run: bool) -> bool:
         encoding="utf-8",
         errors="replace",
     )
+    print(completed.stdout, end="")
+    if completed.returncode == 0:
+        return True
+    if "Login required" in completed.stdout or "Login token expired" in completed.stdout:
+        log("devtunnel login is expired. Trying a browser-based GitHub login refresh.")
+        if refresh_devtunnel_login(devtunnel, dry_run=dry_run):
+            retry = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            print(retry.stdout, end="")
+            return retry.returncode == 0
+        log(
+            "devtunnel login could not be refreshed automatically. "
+            "Run: devtunnel user login --github"
+        )
+    return False
+
+
+def refresh_devtunnel_login(devtunnel: str, dry_run: bool) -> bool:
+    command = [devtunnel, "user", "login", "--github"]
+    log(quote_cmd(command))
+    if dry_run:
+        return True
+    try:
+        completed = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+        )
+    except subprocess.TimeoutExpired:
+        log("devtunnel login did not complete within 90 seconds.")
+        return False
     print(completed.stdout, end="")
     return completed.returncode == 0
 
@@ -466,8 +527,56 @@ def run_remote_verify(args: argparse.Namespace, python: str) -> None:
     )
 
 
+def resolve_codex_path(args: argparse.Namespace) -> Optional[str]:
+    if args.codex_path:
+        return str(Path(os.path.expandvars(args.codex_path)).expanduser())
+
+    candidates: list[Path] = []
+    if os.name == "nt":
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if local_appdata:
+            codex_bin = Path(local_appdata) / "OpenAI" / "Codex" / "bin"
+            candidates.extend(sorted(codex_bin.glob("*/codex.exe"), key=lambda path: path.stat().st_mtime, reverse=True))
+            candidates.append(codex_bin / "codex.exe")
+
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+
+    found = shutil.which("codex.cmd") or shutil.which("codex") or shutil.which("codex.exe")
+    if found and os.name == "nt" and "\\windowsapps\\" in found.lower():
+        log(f"Ignoring WindowsApps Codex alias because it is often not executable from automation: {found}")
+        return None
+    return found
+
+
+def normalize_extra_args(configured: object, repeated: list[str]) -> list[str]:
+    parts: list[str] = []
+    if isinstance(configured, list):
+        parts.extend(str(item) for item in configured)
+    elif configured:
+        parts.extend(shlex.split(str(configured), posix=os.name != "nt"))
+    parts.extend(repeated)
+    return parts
+
+
+def tee_stream(stream, log_handle, console) -> None:
+    try:
+        for line in iter(stream.readline, ""):
+            log_handle.write(line)
+            log_handle.flush()
+            console.write(line)
+            console.flush()
+    finally:
+        stream.close()
+
+
 def codex_prompt(goal_file: Path, bridge_url: str) -> str:
-    goal_text = goal_file.read_text(encoding="utf-8") if goal_file.exists() else str(goal_file)
+    if not goal_file.exists():
+        raise SystemExit(f"Goal file does not exist: {goal_file}")
+    goal_text = goal_file.read_text(encoding="utf-8").strip()
+    if not goal_text:
+        raise SystemExit(f"Goal file is empty: {goal_file}")
     return f"""You are working with a HyperGator remote shell through the local bridge client.
 
 Use this command form whenever you need to run a remote HyperGator command:
@@ -484,6 +593,8 @@ python hpg_bridge_client.py --url {bridge_url} run -- "<remote command>"
 
 Do not use screenshots or GUI control for terminal output unless the bridge fails.
 Read stdout/stderr from the bridge client and continue until the goal is complete.
+Treat the goal below as the active task. Keep going autonomously until it is done,
+blocked by a real external condition, or the Codex process exits.
 
 Goal:
 
@@ -503,26 +614,70 @@ def launch_codex(args: argparse.Namespace) -> None:
         log("Codex launch skipped. Re-run with --run-codex to start codex exec.")
         return
 
-    codex = shutil.which("codex")
+    codex = resolve_codex_path(args)
     if not codex:
         log("codex CLI was not found on PATH. Prompt file is ready for manual use.")
         return
 
+    timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    stdout_path = AUTO_DIR / f"codex-exec-{timestamp}.out.log"
+    stderr_path = AUTO_DIR / f"codex-exec-{timestamp}.err.log"
+    last_message_path = AUTO_DIR / f"codex-exec-{timestamp}.last.md"
+
     command = [
         codex,
         "exec",
+    ]
+    if args.codex_model:
+        command.extend(["--model", args.codex_model])
+    if args.codex_profile:
+        command.extend(["--profile", args.codex_profile])
+    if args.codex_approval and args.codex_approval.lower() not in {"never", "none"}:
+        command.extend(["--config", f"approval_policy={json.dumps(args.codex_approval)}"])
+    command.extend([
         "--cd",
         str(ROOT),
         "--sandbox",
         args.codex_sandbox,
         "--skip-git-repo-check",
-        "-",
-    ]
+        "--output-last-message",
+        str(last_message_path),
+    ])
+    if args.codex_json:
+        command.append("--json")
+    command.extend(normalize_extra_args(args.codex_extra_args, args.codex_extra_arg))
+    command.append("-")
     log(quote_cmd(command))
+    log(f"Codex stdout log: {stdout_path}")
+    log(f"Codex stderr log: {stderr_path}")
+    log(f"Codex final message: {last_message_path}")
     if args.dry_run:
         return
-    with PROMPT_PATH.open("r", encoding="utf-8") as handle:
-        subprocess.run(command, cwd=str(ROOT), stdin=handle)
+    with (
+        PROMPT_PATH.open("r", encoding="utf-8") as stdin,
+        stdout_path.open("w", encoding="utf-8", errors="replace") as stdout,
+        stderr_path.open("w", encoding="utf-8", errors="replace") as stderr,
+    ):
+        process = subprocess.Popen(
+            command,
+            cwd=str(ROOT),
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        stdout_thread = threading.Thread(target=tee_stream, args=(process.stdout, stdout, sys.stdout), daemon=True)
+        stderr_thread = threading.Thread(target=tee_stream, args=(process.stderr, stderr, sys.stderr), daemon=True)
+        stdout_thread.start()
+        stderr_thread.start()
+        returncode = process.wait()
+        stdout_thread.join()
+        stderr_thread.join()
+    if returncode != 0:
+        raise SystemExit(f"Codex exited with code {returncode}. See {stderr_path}")
+    log("Codex goal run completed.")
 
 
 def preparse_config_path() -> Path:
@@ -552,9 +707,51 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cleanup-bridge-port", type=int, default=config_value(config, "cleanup_bridge_port", DEFAULT_BRIDGE_PORT))
     parser.add_argument("--bridge-wait-seconds", type=int, default=config_value(config, "bridge_wait_seconds", 45))
     parser.add_argument("--verify-command", default=config_value(config, "verify_command", "hostname; whoami; pwd"))
-    parser.add_argument("--goal", default=None, help="Goal file to hand to Codex after the bridge is ready.")
-    parser.add_argument("--run-codex", action="store_true", help="Run codex exec with the generated goal prompt.")
-    parser.add_argument("--codex-sandbox", default="workspace-write")
+    parser.add_argument("--goal", default=config_value(config, "goal", None), help="Goal file to hand to Codex after the bridge is ready.")
+    parser.add_argument(
+        "--run-codex",
+        action="store_true",
+        default=bool(config_value(config, "run_codex", False)),
+        help="Run codex exec with the generated goal prompt.",
+    )
+    parser.add_argument(
+        "--no-run-codex",
+        dest="run_codex",
+        action="store_false",
+        help="Do not run codex exec, even if run_codex is true in config.",
+    )
+    parser.add_argument("--codex-path", default=config_value(config, "codex_path", ""), help="Path to the codex CLI.")
+    parser.add_argument("--codex-model", default=config_value(config, "codex_model", ""), help="Model for codex exec, e.g. gpt-5.5.")
+    parser.add_argument("--codex-profile", default=config_value(config, "codex_profile", ""), help="Codex profile to use.")
+    parser.add_argument(
+        "--codex-approval",
+        default=config_value(config, "codex_approval", "never"),
+        choices=["untrusted", "on-request", "never"],
+        help="Approval policy for unattended codex exec.",
+    )
+    parser.add_argument(
+        "--codex-sandbox",
+        default=config_value(config, "codex_sandbox", "workspace-write"),
+        choices=["read-only", "workspace-write", "danger-full-access"],
+        help="Sandbox mode for codex exec.",
+    )
+    parser.add_argument(
+        "--codex-json",
+        action="store_true",
+        default=bool(config_value(config, "codex_json", False)),
+        help="Capture codex exec JSONL events in the stdout log.",
+    )
+    parser.add_argument(
+        "--codex-extra-args",
+        default=config_value(config, "codex_extra_args", []),
+        help="Extra codex exec arguments from config or a quoted string.",
+    )
+    parser.add_argument(
+        "--codex-extra-arg",
+        action="append",
+        default=[],
+        help="Append one raw argument to codex exec. Use --codex-extra-arg=--search for dash-prefixed values.",
+    )
     parser.add_argument("--skip-replay", action="store_true", help="Assume VS Code is already connected.")
     parser.add_argument("--skip-bridge", action="store_true", help="Skip bridge health/devtunnel setup.")
     parser.add_argument("--no-open-terminal", action="store_true")
